@@ -129,3 +129,7 @@ flint_decode_fixture/
 
 # The Inkling 2 tests write these fixtures into their working directory
 inkling2_*_fixture/
+
+# nix build output links
+/result
+/result-*
