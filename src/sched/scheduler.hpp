@@ -1034,6 +1034,7 @@ class Scheduler {
   // A free arena slot, or the LRU unattached entry's (released on the
   // engine, an "evict" event under `id`); -1 when neither exists.
   int acquire_arena_slot(const std::string& id);
+  void attach_planned(const Request& r, int entry, int64_t position);
   // Releases a slot on the engine and returns it to the ledger.
   void free_arena_slot(int slot);
   void emit_prefix(const std::string& id, const char* op, int64_t position,

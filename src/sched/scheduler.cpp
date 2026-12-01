@@ -738,7 +738,7 @@ void Scheduler::admit(int arrival) {
       // the arena full, was this very entry (the curve sweep's find of
       // 2026-09-05: "PrefixArena: slot 25 is empty" — the victim's slot came
       // back as the snapshot slot, and the prefill attached to nothing).
-      cache_.attach(plan.attach_entry, ticks_, "", plan.attach_position);
+      attach_planned(r, plan.attach_entry, plan.attach_position);
       if (const int d = cache_.entry(plan.attach_entry).disk; d >= 0) disk_.touch(d, ticks_);
       pp.attach_slot = cache_.entry(plan.attach_entry).slot;
       pp.attach_position = plan.attach_position;
@@ -815,7 +815,7 @@ void Scheduler::begin_prefill(int arrival, int64_t budget) {
     if (cache_on(r)) {
       const PrefixPlan plan = plan_prefix(r);
       if (plan.attach_entry >= 0) {
-        cache_.attach(plan.attach_entry, ticks_, "", plan.attach_position);
+        attach_planned(r, plan.attach_entry, plan.attach_position);
         if (const int d = cache_.entry(plan.attach_entry).disk; d >= 0) disk_.touch(d, ticks_);
         r.attach_entry = plan.attach_entry;
         r.attach_position = plan.attach_position;
@@ -2148,6 +2148,13 @@ int Scheduler::acquire_arena_slot(const std::string& id) {
   engine_->prefix_release(slot);
   emit_prefix(id, "evict", 0, slot);
   return slot;
+}
+
+// Refresh the reusable head when a growing conversation attaches deeper.
+void Scheduler::attach_planned(const Request& r, int entry, int64_t position) {
+  cache_.attach(entry, ticks_, "", position);
+  const int head = cache_.lookup_shallowest(r.spec.prompt, r.cuts, r.cut_hashes, r.cache_images, position);
+  if (head >= 0) cache_.touch(head, ticks_);
 }
 
 void Scheduler::free_arena_slot(int slot) {

@@ -4535,6 +4535,36 @@ DGPP_TEST(scheduler_prefixCache_headCutServesTheNextConversationUnderTheSameSyst
   }
 }
 
+DGPP_TEST(scheduler_prefixCache_deeperTurnsKeepTheHeadEntryAlive) {
+  // GIVEN a three-slot arena and a conversation growing by eight tokens a
+  // turn (its system prompt ends at 12), WHEN each turn attaches at the
+  // previous turn's cut and takes a new one THEN LRU evicts the old turns'
+  // cuts, not the head entry (each deeper attach refreshes it), and a new
+  // conversation under the same system prompt attaches at 12.
+  FakeEngine engine(/*slots=*/1, /*total_blocks=*/200, /*block_tokens=*/4);
+  engine.set_prefix_arena(/*slots=*/3, /*align=*/4);
+  for (int i = 0; i < 6; ++i) engine.arm(0, {10}, 1);
+  dgpp::sched::AdmissionPolicy policy;
+  policy.prefix_head_snapshots = true;
+  policy.prefix_min_tokens = 0;
+  Scheduler sched(&engine, {kEos}, 0, policy);
+  std::vector<int64_t> boundaries{12, 29, 40};
+  for (int turn = 0; turn < 5; ++turn) {
+    const int64_t n = 41 + 8 * turn;
+    if (turn > 0) boundaries.push_back(n - 1);
+    sched.submit(make_cached_request("t" + std::to_string(turn), counted_prompt(n), boundaries, 1));
+    sched.run_to_completion();
+  }
+  const std::string before = engine.op_stream();
+  auto other = counted_prompt(41);
+  for (size_t i = 12; i < other.size(); ++i) other[i] += 100000;
+  sched.submit(make_cached_request("other", other, {12, 29, 40}, 1));
+  sched.run_to_completion();
+  const std::string after = engine.op_stream().substr(before.size());
+  require(after.find("X:0:12@") != std::string::npos,
+          "the new conversation attaches at the head entry: " + after + " (before: " + before + ")");
+}
+
 DGPP_TEST(scheduler_prefixCache_headCutYieldsToTheDeepestCutWhenSlotsAreScarce) {
   // A one-slot arena: the deepest cut takes the slot first; the head cut
   // finds nothing free or evictable, is skipped and counted.

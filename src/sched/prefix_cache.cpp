@@ -219,6 +219,20 @@ int PrefixCache::lookup(const std::vector<int64_t>& prompt,
   return -1;
 }
 
+int PrefixCache::lookup_shallowest(const std::vector<int64_t>& prompt, const std::vector<int64_t>& cuts,
+                                   const std::vector<uint64_t>& cut_hashes, const Images& images,
+                                   int64_t below) const {
+  if (cuts.size() != cut_hashes.size())
+    throw std::invalid_argument("PrefixCache::lookup_shallowest: cuts and hashes differ");
+  for (size_t i = 0; i < cuts.size() && cuts[i] < below && cuts[i] < static_cast<int64_t>(prompt.size()); ++i) {
+    const int64_t c = cuts[i];
+    if (c <= 0) continue;
+    const int e = find_exact(prompt.data(), c, cut_hashes[i], images, prompt[static_cast<size_t>(c)]);
+    if (e >= 0) return e;
+  }
+  return -1;
+}
+
 int PrefixCache::take_free_slot() {
   if (free_.empty()) return -1;
   const int s = free_.front();
