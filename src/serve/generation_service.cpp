@@ -1781,8 +1781,16 @@ bool GenerationService::parse_chat(const dgpp::minijson::Value& body, PreparedRe
             std::vector<Member> fields;
             if (const auto* id = tc.find("id")) fields.push_back({"id", *id});
             fields.push_back({"type", Value::make_string("function")});
+            // These templates print string arguments verbatim. Replay the JSON
+            // literal emitted by the grammar to keep the rendered prefix stable.
+            const auto format = markers_.tool_format();
+            const auto argument =
+                format == dgpp::text::ToolFormat::kQwenXml ||
+                        format == dgpp::text::ToolFormat::kGlmMarkers
+                    ? Value::make_owned_string(json_string(input->as_string()))
+                    : *input;
             fields.push_back({"function", Value::make_object({{"name", *name},
-              {"arguments", Value::make_object({{"input", *input}})}})});
+              {"arguments", Value::make_object({{"input", argument}})}})});
             tc = Value::make_object(std::move(fields));
           }
           const Value* type = tc.find("type");
