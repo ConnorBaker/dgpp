@@ -1,8 +1,8 @@
 #pragma once
+#include <unistd.h>
+
 #include <set>
 #include <string>
-
-extern char** environ;
 
 namespace dgpp::adapters {
 inline std::string numerical_environment() {
