@@ -21,8 +21,6 @@
 #include "text/chat_template.hpp"
 #include "text/string_constraint.hpp"
 
-extern char** environ;
-
 namespace dgpp::serve {
 namespace {
 using V = minijson::Value;
