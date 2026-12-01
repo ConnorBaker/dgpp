@@ -116,10 +116,23 @@
           mainProgram = "dgpp-serve";
         };
       };
+      # Codex model catalog for the DGPP model (docs/codex.md). A catalog
+      # entry must carry Codex's base instructions; take them from the
+      # source of the Codex in Nixpkgs so they match the installed version.
+      codex-catalog =
+        pkgs.runCommand "codex-dgpp-models-${pkgs.codex.version}.json"
+          {
+            nativeBuildInputs = [ pkgs.jq ];
+          }
+          ''
+            jq --rawfile instructions ${pkgs.codex.src}/codex-rs/models-manager/prompt.md \
+              '.models[].base_instructions = $instructions' \
+              ${./deploy/codex-dgpp-models.json} > "$out"
+          '';
     in
     {
       packages.${system} = {
-        inherit dgpp;
+        inherit codex-catalog dgpp;
         default = dgpp;
       };
 
@@ -140,6 +153,7 @@
             ps.safetensors
             ps.tokenizers
           ]))
+          pkgs.codex
           pkgs.coreutils
           pkgs.curl
           pkgs.glibc.bin # ldd
