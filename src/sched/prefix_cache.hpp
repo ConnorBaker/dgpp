@@ -117,6 +117,11 @@ class PrefixCache {
   int lookup(const std::vector<int64_t>& prompt,
              const std::vector<int64_t>& cuts,
              const std::vector<uint64_t>& cut_hashes, const Images& images = {}) const;
+  // The same match at the shallowest cut below `below` instead of the
+  // deepest: the head entry (a system prompt's end) under a deeper attach.
+  int lookup_shallowest(const std::vector<int64_t>& prompt, const std::vector<int64_t>& cuts,
+                        const std::vector<uint64_t>& cut_hashes, const Images& images,
+                        int64_t below) const;
   // Whether compatible state exists for these ids (the dedupe check).
   // next_token == -1 asks for an unconstrained entry; constrained prefill
   // state must not replace a rolling snapshot that can resume with any token.

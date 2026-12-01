@@ -133,6 +133,10 @@ Set the key to false to keep every hit on the cold walk's cuts.
 `prefix_cache`, and the server log names each such hit with its attach
 position and the entry's position.
 
+When a request attaches to a deeper entry, the cache also refreshes the
+shallowest matching entry. This keeps a shared system prompt available
+for a new conversation or for the first turn after compaction.
+
 ## Current recipe capacities
 
 The table covers selected checked-in recipes. KV pools and arena budgets
