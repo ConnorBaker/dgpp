@@ -1,0 +1,45 @@
+# Codex profile for a DGPP model served at 127.0.0.1:18080.
+# Copy to $CODEX_HOME/dgpp.config.toml (default ~/.codex) and run
+# `codex --profile dgpp`. It layers over the base config. See docs/codex.md.
+model = "qwen3.8-flash-next"
+model_provider = "dgpp"
+model_reasoning_effort = "medium"
+# The model's catalog entry (context window, reasoning levels, no reasoning
+# summaries, apply_patch), built by `nix build .#codex-catalog --out-link
+# ~/.codex/dgpp-models.json`. Without it Codex uses fallback metadata.
+model_catalog_json = "~/.codex/dgpp-models.json"
+# The catalog's window, restated because a base config's value would win.
+model_context_window = 262144
+# Hosted search runs on OpenAI's servers; a local model cannot serve it.
+web_search = "disabled"
+# Commands run without Codex's sandbox and without approval prompts.
+sandbox_mode = "danger-full-access"
+approval_policy = "never"
+
+[model_providers.dgpp]
+name = "DGPP"
+base_url = "http://127.0.0.1:18080/v1"
+wire_api = "responses"
+# Stream full-history requests over HTTP/SSE.
+supports_websockets = false
+# A long cold prefill can outlast the default 300 s between events.
+stream_idle_timeout_ms = 900000
+
+# Compact through DGPP (a compaction_trigger item, answered by a compaction
+# item) instead of Codex's local summary turn.
+[model_providers.dgpp.capabilities]
+remote_compaction = "v2"
+
+# At most 8 requests at once, the deployment's max_concurrency, so agent
+# threads run instead of waiting in DGPP's queue. Multi-agent v2 counts the
+# root thread; v1 counts only sub-agents.
+[agents]
+max_concurrent_threads_per_session = 7
+
+[features]
+# ChatGPT apps/connectors add ~130 MCP tools (codex_apps); DGPP takes at
+# most 128 tools per request, and a local model gains little from them.
+apps = false
+
+[features.multi_agent_v2]
+max_concurrent_threads_per_session = 8
