@@ -1,0 +1,36 @@
+{
+  "models": [
+    {
+      "slug": "qwen3.8-flash-next",
+      "display_name": "Qwen3.8-Flash-Next (DGPP)",
+      "description": "Qwen3.8-Flash-Next NVFP4 served by DGPP.",
+      "default_reasoning_level": "medium",
+      "supported_reasoning_levels": [
+        { "effort": "none", "description": "Answer without thinking" },
+        { "effort": "low", "description": "Short thinking" },
+        { "effort": "medium", "description": "Moderate thinking" },
+        { "effort": "xhigh", "description": "Longest thinking" }
+      ],
+      "shell_type": "unified_exec",
+      "visibility": "list",
+      "supported_in_api": true,
+      "priority": 0,
+      "support_verbosity": false,
+      "default_verbosity": null,
+      "apply_patch_tool_type": "freeform",
+      "truncation_policy": { "mode": "tokens", "limit": 10000 },
+      "experimental_supported_tools": [],
+      "context_window": 262144,
+      "max_context_window": 262144,
+      "auto_compact_token_limit": null,
+      "effective_context_window_percent": 95,
+      "supports_reasoning_summary_parameter": false,
+      "default_reasoning_summary": "none",
+      "input_modalities": ["text"],
+      "supports_search_tool": false,
+      "use_responses_lite": false,
+      "include_apps_usage_instructions": false,
+      "base_instructions": null
+    }
+  ]
+}
