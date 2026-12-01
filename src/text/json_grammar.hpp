@@ -404,7 +404,7 @@ class JsonMachine {
     IntegerPrefix number;
     DecimalPrefix decimal;
     int string_node = -1;
-    std::string string_json;
+    JsonStringDecoder string;  // the constrained string's text so far
     bool dead = false;
   };
   int expected_node(const Cursor& c) const;

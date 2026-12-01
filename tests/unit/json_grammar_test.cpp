@@ -950,6 +950,48 @@ DGPP_TEST(json_grammar_openaiReferencesPatternsFormatsAndMultiples) {
   require(actual.allows('A') && !actual.allows('b'), "nested alternatives retain anchored prefix pruning");
 }
 
+// The incremental decoder against the whole-prefix one it replaced on the
+// grammar's path: at every prefix of random byte strings weighted toward
+// what JSON makes hard (escapes, \u with surrogate pairs, valid and invalid
+// UTF-8, control bytes, bytes after the closing quote), both reject at the
+// same byte, and until then agree on the text and on completeness.
+DGPP_TEST(json_grammar_incrementalStringDecoderEqualsPrefixDecode) {
+  const std::vector<std::string> pieces = {
+      "a", "Z", " ", "\"", "\\", "\\n", "\\\"", "\\\\", "\\/", "\\b", "\\t", "\\x", "\\u", "\\u00e9",
+      "\\u0041", "\\ud83d", "\\ude00", "\\ud83d\\ude00", "\\uD83D\\uDE00", "\\ud83dx", "\\uzzzz", "\\u12",
+      "\xc3\xa9", "\xe2\x82\xac", "\xf0\x9f\x98\x80", "\xc3", "\xe2\x82", "\x80", "\xc0\xaf", "\xed\xa0\x80",
+      "\xf4\x90\x80\x80", "\xf5", "\x01", "\x1f", "\x7f", "0", "f"};
+  std::mt19937 rng(20261014);
+  size_t checked = 0, rejected = 0, closed = 0;
+  for (int trial = 0; trial < 20000; ++trial) {
+    std::string json = "\"";
+    const int n = 1 + static_cast<int>(rng() % 12);
+    for (int i = 0; i < n; ++i) json += pieces[rng() % pieces.size()];
+    if (rng() % 3 == 0) json += "\"";
+    if (rng() % 5 == 0) json += pieces[rng() % pieces.size()];  // after the close
+    dgpp::text::JsonStringDecoder dec;
+    for (size_t k = 1; k <= json.size(); ++k) {
+      bool grew = false;
+      const bool alive = dec.feed(static_cast<uint8_t>(json[k - 1]), &grew);
+      std::string want;
+      bool want_complete = false;
+      const bool want_alive = dgpp::text::decode_json_string_prefix(std::string_view(json).substr(0, k), &want,
+                                                                    &want_complete);
+      require(alive == want_alive, "the decoders disagree on validity at byte " + std::to_string(k) + " of " + json);
+      ++checked;
+      if (!alive) {
+        ++rejected;
+        break;
+      }
+      require(dec.text() == want && dec.complete() == want_complete,
+              "the decoders disagree on the text at byte " + std::to_string(k) + " of " + json);
+      if (dec.complete()) ++closed;
+    }
+  }
+  require(rejected > 1000 && closed > 1000, "the corpus reaches both rejections and closed strings");
+  require(checked > 100000, "enough prefixes compared");
+}
+
 DGPP_TEST(json_grammar_customRegexAndLark) {
   using C = dgpp::text::StringConstraint;
   const C regex("[A-Z]+=[0-9]+", C::Syntax::kRegex);

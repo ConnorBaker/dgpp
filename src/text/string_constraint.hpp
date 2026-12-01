@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -12,7 +13,10 @@ class StringConstraint {
  public:
   enum class Syntax { kPattern, kRegex, kLark, kFormat };
   StringConstraint(std::string expression, Syntax syntax);
-  bool accepts(std::string_view text, bool complete) const;
+  // `valid_utf8`: the caller guarantees `text` is valid UTF-8 (a
+  // JsonStringDecoder's text), which spares PCRE2 re-validating the whole
+  // subject on every call (its UTF check is linear in the text).
+  bool accepts(std::string_view text, bool complete, bool valid_utf8 = false) const;
  private:
   struct Impl;
   std::shared_ptr<const Impl> impl_;
@@ -22,5 +26,27 @@ class StringConstraint {
 // escapes/UTF-8 remain pending until their next byte; invalid encodings fail.
 bool decode_json_string_prefix(std::string_view json, std::string* decoded,
                                bool* complete);
+
+// decode_json_string_prefix one byte at a time: the same answers, with the
+// text decoded so far kept instead of re-decoded from the opening quote at
+// every byte (a grammar asks at every byte of every vocabulary candidate,
+// which made apply_patch's mask linear in the patch). Plain ASCII appends;
+// an escape or a multi-byte character waits in `pending_` and is decoded by
+// decode_json_string_prefix itself once it completes, so the two agree on
+// every input, invalid ones included.
+class JsonStringDecoder {
+ public:
+  // false: the bytes so far are not a JSON string prefix (the decoder is
+  // then unusable). *grew: the decoded text gained a character.
+  bool feed(uint8_t b, bool* grew);
+  const std::string& text() const { return text_; }  // always valid UTF-8
+  bool complete() const { return closed_; }           // the closing quote came
+
+ private:
+  std::string text_;
+  std::string pending_;  // an incomplete escape or UTF-8 sequence
+  bool started_ = false;
+  bool closed_ = false;
+};
 
 }  // namespace dgpp::text

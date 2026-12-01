@@ -1518,7 +1518,7 @@ bool JsonMachine::on_value_start(uint32_t cls, uint8_t b) {
       nc.number = IntegerPrefix{};
       nc.decimal = DecimalPrefix{};
       nc.string_node = -1;
-      nc.string_json.clear();
+      nc.string = JsonStringDecoder{};
       if (leaf == JsonSchemaNode::kAny) {
         if (cls == JsonSchemaNode::kObject || cls == JsonSchemaNode::kArray) {
           Frame f;
@@ -1596,11 +1596,16 @@ bool JsonMachine::on_value_byte(uint8_t b) {
       }
     }
     if (c.string_node >= 0) {
-      c.string_json += static_cast<char>(b);
-      std::string decoded; bool complete = false;
-      if (!decode_json_string_prefix(c.string_json, &decoded, &complete)) { c.dead = true; continue; }
-      for (const auto& constraint : schema_->nodes[c.string_node].strings)
-        if (!constraint->accepts(decoded, complete)) { c.dead = true; break; }
+      bool grew = false;
+      if (!c.string.feed(b, &grew)) { c.dead = true; continue; }
+      // An unchanged text (a byte into a pending escape or character) was
+      // accepted already: the constraint is asked again only when it moves.
+      if (grew || c.string.complete())
+        for (const auto& constraint : schema_->nodes[c.string_node].strings)
+          if (!constraint->accepts(c.string.text(), c.string.complete(), /*valid_utf8=*/true)) {
+            c.dead = true;
+            break;
+          }
       if (c.dead) continue;
     }
     if (c.target_node < 0) continue;
@@ -1624,12 +1629,9 @@ bool JsonMachine::on_value_byte(uint8_t b) {
 bool JsonMachine::on_value_end() {
   ++epoch_;
   for (Cursor& c : cursors_) {
-    if (c.string_node >= 0) {
-      std::string decoded; bool complete = false;
-      if (!decode_json_string_prefix(c.string_json, &decoded, &complete) || !complete) {
-        c.dead = true;
-        continue;
-      }
+    if (c.string_node >= 0 && !c.string.complete()) {
+      c.dead = true;
+      continue;
     }
     if (c.bound_node >= 0) {
       const auto& n = schema_->nodes[static_cast<size_t>(c.bound_node)];
@@ -1644,7 +1646,7 @@ bool JsonMachine::on_value_end() {
       c.decimal = DecimalPrefix{};
     }
     c.string_node = -1;
-    c.string_json.clear();
+    c.string = JsonStringDecoder{};
     if (c.target_node >= 0) {
       const JsonSchemaNode& n = schema_->nodes[static_cast<size_t>(c.target_node)];
       bool complete = false;

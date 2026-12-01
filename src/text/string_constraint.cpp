@@ -423,24 +423,67 @@ StringConstraint::StringConstraint(std::string expression, Syntax syntax) {
     throw std::invalid_argument("invalid string constraint at byte " + std::to_string(offset) + ": " +
                                 reinterpret_cast<const char*>(message));
   }
+  // JIT, for both kinds of match (a grammar asks a partial match per byte of
+  // every vocabulary candidate; JIT halves apply_patch's mask). pcre2_match
+  // uses it when it compiled and interprets otherwise.
+  (void)pcre2_jit_compile(impl->code, PCRE2_JIT_COMPLETE | PCRE2_JIT_PARTIAL_HARD);
   impl_ = std::move(impl);
 }
 
-bool StringConstraint::accepts(std::string_view text, bool complete) const {
+bool StringConstraint::accepts(std::string_view text, bool complete, bool valid_utf8) const {
   // No byte yet cannot rule out a nonempty match (PCRE2 reports NOMATCH,
   // rather than PARTIAL, for some expressions on an empty subject).
   if (!complete && text.empty()) return true;
   struct Scratch {
     pcre2_match_data* data = pcre2_match_data_create(64, nullptr);
     pcre2_match_context* context = pcre2_match_context_create(nullptr);
-    Scratch() { pcre2_set_match_limit(context, 1000000); pcre2_set_depth_limit(context, 1000); }
-    ~Scratch() { pcre2_match_context_free(context); pcre2_match_data_free(data); }
+    // The JIT's own stack, grown for recursive grammars (the default 32 KiB
+    // runs out where the interpreter's depth limit would not).
+    pcre2_jit_stack* stack = pcre2_jit_stack_create(32 * 1024, 8 * 1024 * 1024, nullptr);
+    Scratch() {
+      pcre2_set_match_limit(context, 1000000);
+      pcre2_set_depth_limit(context, 1000);
+      pcre2_jit_stack_assign(context, nullptr, stack);
+    }
+    ~Scratch() { pcre2_match_context_free(context); pcre2_jit_stack_free(stack); pcre2_match_data_free(data); }
   };
   thread_local Scratch scratch;
   const int result = pcre2_match(impl_->code, reinterpret_cast<PCRE2_SPTR>(text.data()), text.size(),
-                                 0, complete ? 0 : PCRE2_PARTIAL_HARD, scratch.data, scratch.context);
+                                 0, (complete ? 0 : PCRE2_PARTIAL_HARD) | (valid_utf8 ? PCRE2_NO_UTF_CHECK : 0),
+                                 scratch.data, scratch.context);
   return result == PCRE2_ERROR_PARTIAL ? !complete :
          result >= 0 && (!complete || format_value_ok(impl_->format, text));
+}
+
+bool JsonStringDecoder::feed(uint8_t b, bool* grew) {
+  *grew = false;
+  if (!started_) {
+    started_ = true;
+    return b == '"';
+  }
+  if (closed_) return false;  // nothing may follow the closing quote
+  if (pending_.empty()) {
+    if (b == '"') {
+      closed_ = true;
+      return true;
+    }
+    if (b < 0x20) return false;
+    if (b < 0x80 && b != '\\') {
+      text_.push_back(static_cast<char>(b));
+      *grew = true;
+      return true;
+    }
+  }
+  pending_.push_back(static_cast<char>(b));
+  std::string piece;
+  bool complete = false;
+  if (!decode_json_string_prefix("\"" + pending_, &piece, &complete)) return false;
+  if (!piece.empty()) {
+    text_ += piece;
+    pending_.clear();
+    *grew = true;
+  }
+  return true;
 }
 
 bool decode_json_string_prefix(std::string_view json, std::string* out, bool* complete) {
