@@ -119,7 +119,8 @@
       # Codex model catalog for the DGPP model (docs/codex.md). A catalog
       # entry must carry Codex's base instructions; take them from the
       # source of the Codex in Nixpkgs so they match the installed version.
-      codex-catalog =
+      mkCodexCatalog =
+        pkgs:
         pkgs.runCommand "codex-dgpp-models-${pkgs.codex.version}.json"
           {
             nativeBuildInputs = [ pkgs.jq ];
@@ -129,8 +130,80 @@
               '.models[].base_instructions = $instructions' \
               ${./deploy/codex-dgpp-models.json} > "$out"
           '';
+      codex-catalog = mkCodexCatalog pkgs;
+      mkInstallCodexProfile =
+        pkgs: catalog:
+        pkgs.writeShellApplication {
+          name = "install-dgpp-codex-profile";
+          runtimeInputs = [ pkgs.python3 ];
+          text = ''
+            exec python3 - ${./deploy/codex-dgpp.example.toml} ${catalog} <<'PY'
+            import json
+            import os
+            from pathlib import Path
+            import sys
+
+            root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
+            profile = root / "dgpp.config.toml"
+            catalog = root / "dgpp-models.json"
+            config = Path(sys.argv[1]).read_text().replace('"~/.codex/dgpp-models.json"', json.dumps(str(catalog)))
+            files = [(catalog, Path(sys.argv[2]).read_bytes()), (profile, config.encode())]
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            for path, content in files:
+                try:
+                    with path.open("xb") as target:
+                        target.write(content)
+                    print(f"Installed {path}")
+                except FileExistsError:
+                    print(f"Kept existing {path}")
+            print("Run codex --profile dgpp with the Spark tunnel open.")
+            PY
+          '';
+        };
+      clientSystems = [
+        "aarch64-linux"
+        "x86_64-linux"
+      ];
+      desktopPackages = nixpkgs.legacyPackages.x86_64-linux;
+      clientCatalog = client: if client == system then codex-catalog else mkCodexCatalog desktopPackages;
+      serve-fp4-local = pkgs.writeShellApplication {
+        name = "dgpp-serve-fp4-local";
+        text = ''
+          server=${lib.getExe dgpp}
+          launch=("$server")
+          if command -v nixglhost >/dev/null; then
+            launch=(nixglhost -- "$server")
+          fi
+
+          exec "''${launch[@]}" \
+            --config ${dgpp}/deploy/cluster_qwen-3.8-flash-next-fp4local_w1.example.json \
+            --rank 0 --bind-host 127.0.0.1 --port 18080 \
+            --model-alias qwen3.8-flash-next "$@"
+        '';
+      };
     in
     {
+      apps = lib.genAttrs clientSystems (
+        client:
+        let
+          clientPkgs = if client == system then pkgs else desktopPackages;
+        in
+        {
+          install-codex-profile = {
+            type = "app";
+            program = lib.getExe (mkInstallCodexProfile clientPkgs (clientCatalog client));
+            meta.description = "Install the DGPP profile and model catalog for Codex";
+          };
+        }
+        // lib.optionalAttrs (client == system) {
+          serve-fp4-local = {
+            type = "app";
+            program = lib.getExe serve-fp4-local;
+            meta.description = "Serve NVIDIA Qwen3.8 Flash-Next FP4-Local on one DGX Spark";
+          };
+        }
+      );
+
       packages.${system} = {
         inherit codex-catalog dgpp;
         default = dgpp;

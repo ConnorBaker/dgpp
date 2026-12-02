@@ -188,6 +188,45 @@ family supports it. See [image inputs](docs/vision.md).
 
 ## Getting started
 
+### Quickstart with Nix
+
+On a DGX Spark with Nix flakes enabled and a working NVIDIA driver, run
+these commands from the repository checkout. On non-NixOS systems, put
+`nixglhost` on `PATH` so the app can load the host driver.
+
+```sh
+# Download once if the checkpoint is missing from the local Hugging Face cache.
+nix develop -c python3 scripts/download_model.py \
+  --model nvidia/Qwen3.8-Flash-Next-FP4-Local
+nix run .#serve-fp4-local
+```
+
+The app serves in the foreground on `127.0.0.1:18080` with the model ID
+`qwen3.8-flash-next`. Check readiness with
+`curl -fsS http://127.0.0.1:18080/v1/models`. Additional server flags can
+follow `--`, for example `--memory-plan` to check the deployment's memory
+requirements without starting the server.
+
+On the Linux machine where Codex is installed, run these commands from a
+checkout of the same repository:
+
+```sh
+nix run .#install-codex-profile
+codex --profile dgpp
+```
+
+The installer supports x86-64 and aarch64 Linux. It adds the DGPP profile
+and model catalog to `CODEX_HOME` (default `~/.codex`) and preserves existing
+files. If Codex runs on another machine, open a tunnel from that machine
+before starting Codex. Substitute the Spark's SSH username and hostname:
+
+```sh
+ssh -NT -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:18080:127.0.0.1:18080 user@spark-host
+```
+
+See [Codex with a DGPP model](docs/codex.md) for the profile settings.
+
 ### What you need
 
 Each node is a DGX Spark on DGX OS or another Ubuntu 24.04 aarch64
