@@ -37,6 +37,8 @@ remote_compaction = "v2"
 max_concurrent_threads_per_session = 7
 
 [features]
+# Qwen requires system messages at the start of the conversation.
+current_time_reminder = false
 # ChatGPT apps/connectors add ~130 MCP tools (codex_apps); DGPP takes at
 # most 128 tools per request, and a local model gains little from them.
 apps = false
