@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -13,6 +14,11 @@
 #include "text/tool_grammar.hpp"
 
 namespace dgpp::text {
+
+struct JsonMachine::RegularMaskCache {
+  std::mutex mutex;
+  std::map<int, TokenMask> masks;
+};
 
 // ---------------------------------------------------------------------------
 // Schema
@@ -1519,6 +1525,8 @@ bool JsonMachine::on_value_start(uint32_t cls, uint8_t b) {
       nc.decimal = DecimalPrefix{};
       nc.string_node = -1;
       nc.string = JsonStringDecoder{};
+      nc.string_state = -1;
+      nc.regular_masks.reset();
       if (leaf == JsonSchemaNode::kAny) {
         if (cls == JsonSchemaNode::kObject || cls == JsonSchemaNode::kArray) {
           Frame f;
@@ -1566,6 +1574,12 @@ bool JsonMachine::on_value_start(uint32_t cls, uint8_t b) {
         if (n.bounds.active() || n.decimal_bounds.active() || !n.multiple_of.empty()) nc.bound_node = leaf;
       } else if (cls == JsonSchemaNode::kString && !n.strings.empty()) {
         nc.string_node = leaf;
+        if (n.strings.size() == 1)
+          nc.string_state = n.strings.front()->initial_state();
+        if (nc.string_state >= 0 && nc.target_node < 0 &&
+            std::none_of(nc.stack.begin(), nc.stack.end(),
+                         [](const Frame& frame) { return !frame.enum_targets.empty(); }))
+          nc.regular_masks = std::make_shared<RegularMaskCache>();
       }
       next.push_back(std::move(nc));
     }
@@ -1598,14 +1612,27 @@ bool JsonMachine::on_value_byte(uint8_t b) {
     if (c.string_node >= 0) {
       bool grew = false;
       if (!c.string.feed(b, &grew)) { c.dead = true; continue; }
-      // An unchanged text (a byte into a pending escape or character) was
-      // accepted already: the constraint is asked again only when it moves.
-      if (grew || c.string.complete())
-        for (const auto& constraint : schema_->nodes[c.string_node].strings)
-          if (!constraint->accepts(c.string.text(), c.string.complete(), /*valid_utf8=*/true)) {
-            c.dead = true;
-            break;
-          }
+      const auto& constraints = schema_->nodes[c.string_node].strings;
+      if (c.string_state >= 0) {
+        if (grew) {
+          c.string_state = constraints.front()->advance(c.string_state, c.string.text());
+          c.string.discard_text();
+          if (c.string_state < 0) { c.dead = true; continue; }
+        }
+        if (c.string.complete() && !constraints.front()->accepting(c.string_state)) {
+          c.dead = true;
+          continue;
+        }
+      } else {
+        // The previous constraint answer still holds while an escape or
+        // character is pending, until the decoder produces its next byte(s).
+        if (grew || c.string.complete())
+          for (const auto& constraint : constraints)
+            if (!constraint->accepts(c.string.text(), c.string.complete(), /*valid_utf8=*/true)) {
+              c.dead = true;
+              break;
+            }
+      }
       if (c.dead) continue;
     }
     if (c.target_node < 0) continue;
@@ -1647,6 +1674,8 @@ bool JsonMachine::on_value_end() {
     }
     c.string_node = -1;
     c.string = JsonStringDecoder{};
+    c.string_state = -1;
+    c.regular_masks.reset();
     if (c.target_node >= 0) {
       const JsonSchemaNode& n = schema_->nodes[static_cast<size_t>(c.target_node)];
       bool complete = false;
@@ -1987,6 +2016,22 @@ void JsonMachine::mask(const GrammarVocab& vocab, TokenMask* out) const {
   // Content constraints cannot use the structural representatives. Traverse
   // the vocabulary trie instead, evaluating each shared byte prefix once.
   if (extended_constraints_live()) {
+    // An open string with one live cursor and no pending escape/UTF-8
+    // is determined by its DFA state. The cache belongs to this cursor's
+    // particular string instance, so tokens that also close its parent
+    // still see the same structural state.
+    const Cursor* regular = nullptr;
+    if (alive_ && cursors_.size() == 1 && lexer_.state() == JsonLexer::State::kInString &&
+        !lexer_.in_escape() && cursors_.front().regular_masks &&
+        cursors_.front().string.at_character_boundary()) {
+      regular = &cursors_.front();
+      auto& cache = *regular->regular_masks;
+      std::lock_guard lock(cache.mutex);
+      if (const auto it = cache.masks.find(regular->string_state); it != cache.masks.end()) {
+        *out = it->second;
+        return;
+      }
+    }
     out->vocab = vocab.vocab_size();
     out->words.assign(static_cast<size_t>(tables_->words()), 0u);
     out->allowed = 0;
@@ -2001,6 +2046,13 @@ void JsonMachine::mask(const GrammarVocab& vocab, TokenMask* out) const {
     };
     visit(visit, 0, *this);
     out->allowed = popcount(out->words);
+    if (regular) {
+      constexpr size_t kMaxMasksPerString = 64;
+      auto& cache = *regular->regular_masks;
+      std::lock_guard lock(cache.mutex);
+      if (cache.masks.size() == kMaxMasksPerString) cache.masks.clear();
+      cache.masks.try_emplace(regular->string_state, *out);
+    }
     return;
   }
   const int words = tables_->words();
