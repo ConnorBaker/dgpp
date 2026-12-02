@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <map>
 #include <set>
@@ -113,6 +114,7 @@ class LarkCompiler {
       std::string body = join(base);
       if (!recursive.empty()) body = "(?:" + body + ")(?:(?:" + join(recursive) + "))*";
       result += "(?<" + names_.at(name) + ">" + body + ")";
+      regular_rules_.emplace(names_.at(name), std::move(body));
     }
     std::map<std::string, int> visiting;
     const auto visit = [&](const auto& recurse, const std::string& name) -> void {
@@ -124,6 +126,10 @@ class LarkCompiler {
     };
     for (const auto& [name, _] : definitions_) visit(visit, name);
     return result + ')';
+  }
+  const auto& regular_rules() const { return regular_rules_; }
+  std::string regular_start() const {
+    return skip_ + "(?&" + names_.at("start") + ")" + skip_;
   }
  private:
   struct Analysis {
@@ -302,9 +308,172 @@ class LarkCompiler {
   }
   std::string parse(const std::string& s, bool spacing) { return join(parse_branches(s, spacing)); }
   std::map<std::string, std::string> definitions_, names_;
+  std::map<std::string, std::string> regular_rules_;
   std::vector<std::string> ignores_;
   std::string input_, skip_;
   size_t pos_ = 0;
+};
+
+// The Lark compiler already validates the full language. This optional fast
+// path consumes only generated groups, acyclic rules, simple terminals and
+// ordinary repetition. Unsupported expressions keep the PCRE2 matcher.
+class RegularLark {
+ public:
+  struct State {
+    std::array<int, 129> next;
+    bool accepting;
+  };
+
+  static std::vector<State> compile(const LarkCompiler& compiler) {
+    uint32_t newline = 0;
+    if (pcre2_config(PCRE2_CONFIG_NEWLINE, &newline) != 0 || newline != PCRE2_NEWLINE_LF)
+      return {};
+    RegularLark nfa(compiler.regular_rules());
+    try {
+      const auto start = nfa.parse(compiler.regular_start());
+      return nfa.determinize(start);
+    } catch (const Unsupported&) {
+      return {};
+    }
+  }
+
+ private:
+  struct Unsupported {};
+  struct Fragment { int first, last; };
+  struct Edge { int symbol, target; };
+  static constexpr int kEpsilon = -1;
+  static constexpr int kDot = -2;
+  static constexpr size_t kMaxNodes = 512;
+  static constexpr size_t kMaxStates = 256;
+  explicit RegularLark(const std::map<std::string, std::string>& rules) : rules_(rules) {}
+
+  int node() {
+    if (edges_.size() == kMaxNodes) throw Unsupported{};
+    edges_.emplace_back();
+    return static_cast<int>(edges_.size() - 1);
+  }
+  void link(int from, int to, int symbol = kEpsilon) { edges_[from].push_back({symbol, to}); }
+  Fragment atom(std::string_view& input) {
+    Fragment result;
+    const char c = take(input);
+    if (c == '(') {
+      if (input.starts_with("?&")) {
+        input.remove_prefix(2);
+        const size_t end = input.find(')');
+        if (end == std::string_view::npos) throw Unsupported{};
+        const std::string name(input.substr(0, end));
+        input.remove_prefix(end + 1);
+        auto rule = rules_.find(name);
+        if (rule == rules_.end() || !active_.insert(name).second) throw Unsupported{};
+        result = parse(rule->second);
+        active_.erase(name);
+        return result;
+      }
+      if (input.starts_with("?:")) input.remove_prefix(2);
+      else if (input.starts_with('?')) throw Unsupported{};
+      result = expression(input);
+      if (take(input) != ')') throw Unsupported{};
+      return result;
+    }
+    int symbol = static_cast<unsigned char>(c);
+    if (c == '.') symbol = kDot;
+    else if (c == '\\') {
+      const char escaped = take(input);
+      if (escaped == 'n') symbol = '\n';
+      else if (std::string_view(R"(\.^$|()[]{}*+?/)").find(escaped) != std::string_view::npos)
+        symbol = static_cast<unsigned char>(escaped);
+      else throw Unsupported{};
+    } else if (symbol >= 128 || std::string_view("^$[]{}*+?").find(c) != std::string_view::npos) {
+      throw Unsupported{};
+    }
+    result = {node(), node()};
+    link(result.first, result.last, symbol);
+    return result;
+  }
+  static char take(std::string_view& input) {
+    if (input.empty()) throw Unsupported{};
+    const char c = input.front();
+    input.remove_prefix(1);
+    return c;
+  }
+  Fragment expression(std::string_view& input) {
+    Fragment result{node(), node()};
+    do {
+      int end = result.first;
+      while (!input.empty() && input.front() != '|' && input.front() != ')') {
+        auto item = atom(input);
+        if (!input.empty() && std::string_view("*+?").find(input.front()) != std::string_view::npos) {
+          const char op = take(input);
+          const Fragment repeated{node(), node()};
+          link(repeated.first, item.first);
+          link(item.last, repeated.last);
+          if (op != '+') link(repeated.first, repeated.last);
+          if (op != '?') link(item.last, item.first);
+          item = repeated;
+        }
+        link(end, item.first);
+        end = item.last;
+      }
+      link(end, result.last);
+      if (!input.starts_with('|')) break;
+      input.remove_prefix(1);
+    } while (true);
+    return result;
+  }
+  Fragment parse(std::string_view input) {
+    auto fragment = expression(input);
+    if (!input.empty()) throw Unsupported{};
+    return fragment;
+  }
+  std::vector<int> closure(std::vector<int> nodes) const {
+    std::array<bool, kMaxNodes> seen{};
+    for (int n : nodes) seen[n] = true;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+      for (const auto& edge : edges_[nodes[i]]) {
+        if (edge.symbol != kEpsilon || seen[edge.target]) continue;
+        seen[edge.target] = true;
+        nodes.push_back(edge.target);
+      }
+    }
+    std::sort(nodes.begin(), nodes.end());
+    nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
+    return nodes;
+  }
+  std::vector<State> determinize(Fragment root) const {
+    std::vector<std::vector<int>> sets{closure({root.first})};
+    std::map<std::vector<int>, int> ids{{sets.front(), 0}};
+    std::vector<State> result;
+    for (size_t i = 0; i < sets.size(); ++i) {
+      State state;
+      const auto active = sets[i];  // new states may move the set storage
+      state.accepting = std::binary_search(active.begin(), active.end(), root.last);
+      for (size_t symbol = 0; symbol < state.next.size(); ++symbol) {
+        std::vector<int> targets;
+        for (int from : active)
+          for (const auto& edge : edges_[from])
+            if (edge.symbol == static_cast<int>(symbol) ||
+                (edge.symbol == kDot && symbol != '\n'))
+              targets.push_back(edge.target);
+        if (targets.empty()) {
+          state.next[symbol] = -1;
+          continue;
+        }
+        auto next = closure(std::move(targets));
+        auto [it, added] = ids.emplace(next, static_cast<int>(sets.size()));
+        if (added) {
+          if (sets.size() == kMaxStates) throw Unsupported{};
+          sets.push_back(std::move(next));
+        }
+        state.next[symbol] = it->second;
+      }
+      result.push_back(state);
+    }
+    return result;
+  }
+
+  const std::map<std::string, std::string>& rules_;
+  std::set<std::string> active_;
+  std::vector<std::vector<Edge>> edges_;
 };
 
 std::string format_regex(const std::string& format) {
@@ -384,13 +553,18 @@ bool format_value_ok(const std::string& format, std::string_view s) {
 struct StringConstraint::Impl {
   pcre2_code* code = nullptr;
   std::string format;
+  std::vector<RegularLark::State> states;
   ~Impl() { if (code) pcre2_code_free(code); }
 };
 
 StringConstraint::StringConstraint(std::string expression, Syntax syntax) {
   auto impl = std::make_shared<Impl>();
   if (syntax == Syntax::kFormat) { impl->format = expression; expression = format_regex(expression); }
-  if (syntax == Syntax::kLark) expression = LarkCompiler().compile(expression);
+  if (syntax == Syntax::kLark) {
+    LarkCompiler compiler;
+    expression = compiler.compile(expression);
+    impl->states = RegularLark::compile(compiler);
+  }
   else if (syntax == Syntax::kPattern) {
     // Avoid a leading .* before ^: PCRE2's partial matcher cannot know
     // that consuming another byte there makes the later anchor impossible.
@@ -453,6 +627,19 @@ bool StringConstraint::accepts(std::string_view text, bool complete, bool valid_
                                  scratch.data, scratch.context);
   return result == PCRE2_ERROR_PARTIAL ? !complete :
          result >= 0 && (!complete || format_value_ok(impl_->format, text));
+}
+
+int StringConstraint::initial_state() const {
+  return impl_->states.empty() ? -1 : 0;
+}
+
+int StringConstraint::advance(int state, std::string_view character) const {
+  const unsigned symbol = character.size() == 1 ? static_cast<uint8_t>(character.front()) : 128;
+  return impl_->states[state].next[symbol];
+}
+
+bool StringConstraint::accepting(int state) const {
+  return impl_->states[state].accepting;
 }
 
 bool JsonStringDecoder::feed(uint8_t b, bool* grew) {

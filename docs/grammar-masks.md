@@ -5,15 +5,16 @@ one full-vocabulary mask per row (`stage_mask_rows`,
 `src/engine/graph_engine.hpp`), so two per step with MTP depth 1. For most
 grammars the mask comes from precomputed tables. A string with a content
 constraint (a `pattern`, a `format`, a regex or Lark grammar, which includes
-every custom tool's input such as Codex's `apply_patch`) cannot use them:
-`JsonMachine::mask` walks the vocabulary's byte trie instead, feeding a copy
-of the machine each byte of each candidate (`src/text/json_grammar.cpp`).
+Codex's `apply_patch`) needs a content-specific mask. For the supported
+regular Lark subset, DGPP reuses masks by grammar state. Otherwise
+`JsonMachine::mask` walks the vocabulary's byte trie, feeding a copy of the
+machine each byte of each candidate (`src/text/json_grammar.cpp`).
 Inside a patch line almost the whole vocabulary is allowed (245,228 of the
 mask's 248,319 ids at the median patch position, below), so the walk prunes
-almost nothing and visits most of the trie at every step.
+almost nothing.
 
-This document records what that cost, what was changed (2026-10-14), and
-the design that would remove the remaining cost.
+The measurements below describe the original slowdown and the incremental
+PCRE2 improvement. The finite-state path addresses the remaining growth.
 
 ## Measurement
 
@@ -66,54 +67,34 @@ October prototype's `qwen_custom_tool_history_renders_as_generated` test
 - The decoder's text is valid UTF-8 by construction, so the grammar passes
   `PCRE2_NO_UTF_CHECK`.
 
-The cost is still linear in the string, at a lower slope: every trie edge
-copies the cursor and with it the decoded text, and every check scans the
-text from its start. After the changes the trie walk is the largest self
-time (37%) and the JIT match about 7%. A 4.6 KB patch still costs about a
-second per mask by its end.
+Without finite-state matching, mask cost still grows with the string at a
+lower slope. Every trie edge copies the cursor and its decoded text, and
+every PCRE2 check scans the text from the start. After the changes above,
+the trie walk took 37% of the replay's self time and JIT matching about
+7%. A 4.6 KB patch still cost about a second per mask by its end.
 
-## Design: masks cached by constraint state
+## Masks cached by constraint state
 
-The remaining cost goes away only if a mask stops depending on the text
-so far. The approach llguidance and XGrammar take: run the constraint as an
-automaton, and cache the mask by automaton state.
+DGPP builds a finite automaton from the compiled Lark rules when they use
+acyclic references, literals, simple regular-expression terminals, grouping,
+alternation and ordinary repetition. The compiler bounds the construction at
+512 NFA nodes and 256 DFA states. Unsupported syntax and grammars above those
+limits use PCRE2. Both paths use the same incremental JSON string decoder.
+The DFA sees each completed character and retains only its state, so the
+cost of processing another character stays independent of the text already
+generated.
 
-**State.** Inside a constrained JSON string the machine's future depends on
-three things: the JSON-escape decoder's state (none, after `\`, inside
-`\uXXXX`, inside a surrogate pair, inside a multi-byte character), the
-constraint's automaton state, and the closing-quote rule. For a regular
-constraint the automaton is a DFA over bytes, so the product is finite.
-For `apply_patch` it is small: the grammar's states are "at a line start",
-"inside a header", "inside a `+`/`-`/` ` line", and their literals'
-positions.
-
-**Mask.** `mask(state)` is the trie walk run over the product automaton
-instead of over a copied machine: an edge is one DFA transition and one
-decoder transition, a few integer operations with no copy and no rescan.
-Each state's mask is computed once and memoized in a map from state to
-mask words (7,760 32-bit words, 31,040 bytes, for the mask's 248,319
-ids). Inside a patch line the
-state repeats at almost every step, so a step costs a lookup and a copy of
-the mask words. A long patch is then as cheap as a short one.
-
-**Building the DFA.** The Lark compiler already lowers a grammar to a
-regex. A regular grammar (repetition and right recursion only, as
-`apply_patch` is: `hunk+`, `(change_context | change_line)+`) lowers
-instead to an NFA by Thompson's construction over bytes (UTF-8 classes
-expanded to byte sequences), determinized lazily: a DFA state is a set of
-NFA states, created the first time it is reached and bounded in number,
-with the mask cache cleared if the bound is hit. A constraint that is not
-regular (true recursion, backreferences, lookaround in a `pattern`) keeps
-today's path: the automaton compiler refuses it and the cursor falls back
-to the decoder plus PCRE2.
-
-**Correctness.** The existing oracle covers it: `mask_brute_force`
-simulates every token, and `json_grammar_maskEqualsBruteForceOnRandomWalks`
-compares it with the fast mask on random walks. The same walks over
-regex and Lark constraints, plus the `apply_patch` replay accepting every
-id of a real turn, gate the cache. The DFA's accept and partial-accept
-answers can also be checked against PCRE2 on the same strings, since
-PCRE2 stays for the fallback.
+Inside one open JSON string, a mask is reusable when one schema cursor
+remains, the lexer and decoder are both at a character boundary, and no
+enclosing enum tracks the string's exact spelling. The cache lives with the
+cursor for that string and holds up to 64 masks. A miss walks the same token
+trie, including tokens that cross the closing quote and continue into the
+surrounding JSON. A hit copies the cached bitset. Positions inside partial
+escapes or UTF-8 characters still walk the trie using the incremental DFA,
+so they also avoid rescanning the accumulated patch. The
+`json_grammar_applyPatchStateMasksMatchPcre` test compares this path with
+the equivalent PCRE2 grammar over complete token masks, including escapes,
+surrogate pairs, and tokens that close the JSON wrapper.
 
 **Alternatives.**
 
@@ -131,6 +112,5 @@ PCRE2 stays for the fallback.
   Its behaviour with the Lark compiler's named subroutines under partial
   matching has not been checked.
 
-The in-tree automaton is the smallest change that removes the cost for
-every regular constraint without a new toolchain; llguidance is the
-choice if non-regular Lark grammars need to be fast too.
+A general grammar engine such as llguidance would broaden the set of
+grammars that can use state-based masks.

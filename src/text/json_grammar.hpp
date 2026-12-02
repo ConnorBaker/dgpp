@@ -379,6 +379,7 @@ class JsonMachine {
   const JsonLexer& lexer() const { return lexer_; }
 
  private:
+  struct RegularMaskCache;
   struct Frame {
     int node = JsonSchemaNode::kAny;  // the container's node (kAny: free)
     char kind = 0;                    // '{' or '['
@@ -405,6 +406,8 @@ class JsonMachine {
     DecimalPrefix decimal;
     int string_node = -1;
     JsonStringDecoder string;  // the constrained string's text so far
+    int string_state = -1;     // finite state when the grammar needs no text
+    std::shared_ptr<RegularMaskCache> regular_masks;
     bool dead = false;
   };
   int expected_node(const Cursor& c) const;

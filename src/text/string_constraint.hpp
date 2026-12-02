@@ -17,6 +17,10 @@ class StringConstraint {
   // JsonStringDecoder's text), which spares PCRE2 re-validating the whole
   // subject on every call (its UTF check is linear in the text).
   bool accepts(std::string_view text, bool complete, bool valid_utf8 = false) const;
+  // A regular Lark grammar can track the future language without its text.
+  int initial_state() const;
+  int advance(int state, std::string_view character) const;
+  bool accepting(int state) const;
  private:
   struct Impl;
   std::shared_ptr<const Impl> impl_;
@@ -41,6 +45,8 @@ class JsonStringDecoder {
   bool feed(uint8_t b, bool* grew);
   const std::string& text() const { return text_; }  // always valid UTF-8
   bool complete() const { return closed_; }           // the closing quote came
+  bool at_character_boundary() const { return pending_.empty(); }
+  void discard_text() { text_.clear(); }
 
  private:
   std::string text_;
